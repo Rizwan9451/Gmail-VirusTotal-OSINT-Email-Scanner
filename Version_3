@@ -1,0 +1,1191 @@
+import os
+import re
+import json
+import base64
+import time
+import ipaddress
+import requests
+import pandas as pd
+import streamlit as st
+
+from dotenv import load_dotenv
+from datetime import datetime, timedelta, date
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+
+
+# ==========================
+# CONFIGURATION
+# ==========================
+load_dotenv()
+
+VT_API_KEY = os.getenv("VT_API_KEY")
+ABUSEIPDB_API_KEY = os.getenv("ABUSEIPDB_API_KEY")
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+
+# Folder names
+PROCESSED_FOLDER = "Processed email"
+RAW_FOLDER = "Raw email"
+REPORT_FOLDER = "Email report"
+CACHE_FOLDER = "URL and domain Cache"
+
+# Cache files
+DOMAIN_CACHE_FILE = os.path.join(CACHE_FOLDER, "vt_domain_cache.xlsx")
+URL_CACHE_FILE = os.path.join(CACHE_FOLDER, "vt_url_cache.xlsx")
+ABUSE_IP_CACHE_FILE = os.path.join(CACHE_FOLDER, "abuseipdb_ip_cache.xlsx")
+
+SCAN_MODES = [
+    "VirusTotal Scan",
+    "AbuseIPDB Scan",
+    "Complete Scan"
+]
+
+
+# ==========================
+# CUSTOM THEME
+# ==========================
+def apply_custom_theme():
+    st.markdown(
+        """
+        <style>
+        :root {
+            --theme-dark: #000000;
+            --theme-dark-2: #0d0d0d;
+            --theme-purple: #6f2cff;
+            --theme-purple-light: #8a4dff;
+            --theme-bg: #050505;
+            --theme-card: #000000;
+            --theme-border: #2a2a2a;
+            --theme-text: #f5f5f5;
+            --theme-muted: #b8b8b8;
+        }
+
+        /* Main app background */
+        .stApp {
+            background: linear-gradient(180deg, #050505 0%, #101010 100%);
+            color: var(--theme-text);
+        }
+
+        /* Top header */
+        [data-testid="stHeader"] {
+            background: rgba(0,0,0,0);
+        }
+
+        /* Sidebar */
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #120a24 0%, #1b1036 100%);
+            border-right: 1px solid #2a2a2a;
+        }
+
+        [data-testid="stSidebar"] * {
+            color: #ffffff !important;
+        }
+
+        /* Main content spacing */
+        .block-container {
+            padding-top: 1.5rem;
+            padding-bottom: 2rem;
+        }
+
+        /* Hero banner can remain purple */
+        .app-hero {
+            background: linear-gradient(135deg, #2a1f52 0%, #6f2cff 65%, #8a4dff 100%);
+            color: white;
+            padding: 1.3rem 1.5rem;
+            border-radius: 20px;
+            box-shadow: 0 14px 32px rgba(111, 44, 255, 0.18);
+            margin-bottom: 1rem;
+            border: 1px solid rgba(255,255,255,0.12);
+        }
+
+        .app-hero h1 {
+            margin: 0;
+            font-size: 1.85rem;
+            font-weight: 700;
+        }
+
+        .app-hero p {
+            margin: 0.45rem 0 0 0;
+            color: rgba(255,255,255,0.90);
+            font-size: 0.96rem;
+        }
+
+        /* Buttons */
+        .stButton > button,
+        .stDownloadButton > button {
+            background: linear-gradient(135deg, #6f2cff 0%, #8a4dff 100%);
+            color: white !important;
+            border: none;
+            border-radius: 12px;
+            font-weight: 600;
+            box-shadow: 0 8px 18px rgba(111, 44, 255, 0.18);
+        }
+
+        .stButton > button:hover,
+        .stDownloadButton > button:hover {
+            background: linear-gradient(135deg, #5c20ea 0%, #7d3eff 100%);
+            color: white !important;
+        }
+
+        /* Metric cards -> black */
+        div[data-testid="stMetric"] {
+            background: #000000 !important;
+            border: 1px solid var(--theme-border);
+            border-radius: 16px;
+            padding: 12px;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+        }
+
+        div[data-testid="stMetricLabel"] {
+            color: var(--theme-muted) !important;
+        }
+
+        div[data-testid="stMetricValue"] {
+            color: var(--theme-purple) !important;
+        }
+
+        /* Dataframe / table -> black */
+        .stDataFrame, .stTable {
+            background: #000000 !important;
+            border: 1px solid var(--theme-border);
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+        }
+
+        /* Expander -> black */
+        [data-testid="stExpander"] {
+            background: #000000 !important;
+            border: 1px solid var(--theme-border);
+            border-radius: 16px;
+            box-shadow: 0 6px 16px rgba(0,0,0,0.35);
+        }
+
+        /* Alerts -> dark */
+        .stAlert {
+            border-radius: 14px;
+            background-color: #000000 !important;
+            color: #ffffff !important;
+            border: 1px solid var(--theme-border) !important;
+        }
+
+        /* Select box / date input -> black */
+        div[data-baseweb="select"] > div,
+        .stDateInput > div > div,
+        .stTextInput > div > div,
+        .stNumberInput > div > div,
+        .stTextArea textarea {
+            border-radius: 12px !important;
+            border: 1px solid var(--theme-border) !important;
+            background: #000000 !important;
+            color: #ffffff !important;
+        }
+
+        /* Labels */
+        label, .stMarkdown, p, span, div {
+            color: var(--theme-text);
+        }
+
+        /* Code/log block */
+        pre, code {
+            background: #000000 !important;
+            color: #eaeaea !important;
+            border-radius: 12px !important;
+        }
+
+        /* JSON viewer / code containers */
+        [data-testid="stCodeBlock"] {
+            background: #000000 !important;
+            border: 1px solid var(--theme-border) !important;
+            border-radius: 12px !important;
+        }
+
+        /* File preview text area */
+        textarea {
+            background: #000000 !important;
+            color: #ffffff !important;
+        }
+
+        /* Streamlit generic containers */
+        div[data-testid="stVerticalBlock"] > div:has(div[data-testid="stMetric"]) {
+            background: transparent !important;
+        }
+
+        /* Tabs if you add later */
+        button[role="tab"] {
+            background: #000000 !important;
+            color: #ffffff !important;
+            border: 1px solid var(--theme-border) !important;
+            border-radius: 10px !important;
+        }
+
+        /* Make inner table text visible */
+        .stDataFrame * {
+            color: #ffffff !important;
+        }
+
+        /* Make expander text visible */
+        [data-testid="stExpander"] * {
+            color: #ffffff !important;
+        }
+
+        /* Prevent white blocks in markdown containers */
+        section[data-testid="stSidebar"] div,
+        div[data-testid="stMarkdownContainer"] {
+            color: inherit;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
+
+# ==========================
+# FOLDER CREATION
+# ==========================
+def create_folders():
+    os.makedirs(PROCESSED_FOLDER, exist_ok=True)
+    os.makedirs(RAW_FOLDER, exist_ok=True)
+    os.makedirs(REPORT_FOLDER, exist_ok=True)
+    os.makedirs(CACHE_FOLDER, exist_ok=True)
+
+
+# ==========================
+# GMAIL AUTH
+# ==========================
+def gmail_authenticate():
+    creds = None
+
+    if os.path.exists("token.json"):
+        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
+
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            flow = InstalledAppFlow.from_client_secrets_file(
+                "credentials.json",
+                SCOPES
+            )
+            creds = flow.run_local_server(port=0)
+
+        with open("token.json", "w", encoding="utf-8") as f:
+            f.write(creds.to_json())
+
+    return build("gmail", "v1", credentials=creds)
+
+
+# ==========================
+# DATE QUERY
+# ==========================
+def build_query(date_str):
+    d = datetime.strptime(date_str, "%Y-%m-%d")
+    n = d + timedelta(days=1)
+    return f"after:{d.strftime('%Y/%m/%d')} before:{n.strftime('%Y/%m/%d')}"
+
+
+# ==========================
+# EMAIL BODY EXTRACTION
+# ==========================
+def extract_body(payload):
+    text = ""
+
+    if "parts" in payload:
+        for part in payload["parts"]:
+            if part.get("mimeType") == "text/plain":
+                data = part.get("body", {}).get("data")
+                if data:
+                    text += base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+            elif "parts" in part:
+                for subpart in part["parts"]:
+                    if subpart.get("mimeType") == "text/plain":
+                        data = subpart.get("body", {}).get("data")
+                        if data:
+                            text += base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+    else:
+        data = payload.get("body", {}).get("data")
+        if data:
+            text += base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
+
+    return text
+
+
+# ==========================
+# IOC EXTRACTION
+# ==========================
+def extract_urls(text):
+    if not text:
+        return []
+    urls = re.findall(r'https?://[^\s<>"\']+', text)
+    cleaned = []
+    for url in urls:
+        cleaned.append(url.rstrip(".,);]'\""))
+    return list(dict.fromkeys(cleaned))
+
+
+def extract_domain(sender):
+    match = re.search(r'[\w\.-]+@([\w\.-]+)', sender or "")
+    return match.group(1).strip().lower() if match else "unknown"
+
+
+def is_public_ip(value):
+    try:
+        ip_obj = ipaddress.ip_address(value)
+        return not (
+            ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_multicast or
+            ip_obj.is_reserved or ip_obj.is_unspecified or ip_obj.is_link_local
+        )
+    except Exception:
+        return False
+
+
+def extract_ips(text):
+    if not text:
+        return []
+
+    candidates = set()
+
+    # IPv4
+    ipv4_matches = re.findall(r'(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)', text)
+    for ip in ipv4_matches:
+        try:
+            if is_public_ip(ip):
+                candidates.add(ip)
+        except Exception:
+            pass
+
+    # IPv6
+    ipv6_pattern = r'(?<![\w:])(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{1,4}(?![\w:])'
+    ipv6_matches = re.findall(ipv6_pattern, text)
+    for ip in ipv6_matches:
+        try:
+            normalized = str(ipaddress.ip_address(ip))
+            if is_public_ip(normalized):
+                candidates.add(normalized)
+        except Exception:
+            pass
+
+    return list(dict.fromkeys(sorted(candidates)))
+
+
+# ==========================
+# VERDICTS
+# ==========================
+def vt_verdict(stats):
+    if not stats:
+        return "Unknown"
+
+    if stats.get("malicious", 0) > 0:
+        return "Malicious"
+
+    if stats.get("suspicious", 0) > 0:
+        return "Suspicious"
+
+    return "Clean"
+
+
+def abuse_verdict(score):
+    if score is None:
+        return "Unknown"
+    if score >= 75:
+        return "Malicious"
+    if score > 0:
+        return "Suspicious"
+    return "Clean"
+
+
+# ==========================
+# CACHE HANDLING
+# ==========================
+def load_cache(file_path):
+    if os.path.exists(file_path):
+        df = pd.read_excel(file_path, engine="openpyxl")
+        df.columns = df.columns.str.strip()
+        return df
+    return pd.DataFrame()
+
+
+def save_cache(df_new, file_path, key):
+    if df_new.empty:
+        return
+
+    if os.path.exists(file_path):
+        df_old = pd.read_excel(file_path, engine="openpyxl")
+        df_old.columns = df_old.columns.str.strip()
+        df = pd.concat([df_old, df_new], ignore_index=True)
+    else:
+        df = df_new.copy()
+
+    df.drop_duplicates(subset=[key], keep="last", inplace=True)
+    df.to_excel(file_path, index=False, engine="openpyxl")
+
+
+# ==========================
+# SAVE JSON
+# ==========================
+def save_json(data, folder, filename):
+    os.makedirs(folder, exist_ok=True)
+    file_path = os.path.join(folder, filename)
+
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+
+    return file_path
+
+
+# ==========================
+# GMAIL FETCH
+# ==========================
+def get_emails(service, query, log=None):
+    res = service.users().messages().list(userId="me", q=query).execute()
+    msgs = res.get("messages", [])
+
+    emails = []
+    raw_messages = []
+
+    for i, m in enumerate(msgs, start=1):
+        if log:
+            log(f"Fetching email {i}/{len(msgs)}")
+
+        data = service.users().messages().get(
+            userId="me",
+            id=m["id"],
+            format="full"
+        ).execute()
+
+        raw_messages.append(data)
+
+        payload = data.get("payload", {})
+        headers = payload.get("headers", [])
+
+        sender = ""
+        subject = ""
+        received_headers = []
+
+        for h in headers:
+            name = h.get("name", "")
+            value = h.get("value", "")
+            if name == "From":
+                sender = value
+            elif name == "Subject":
+                subject = value
+            elif name.lower() == "received":
+                received_headers.append(value)
+
+        body = extract_body(payload)
+        urls = extract_urls(body)
+        combined_text = "\n".join([data.get("snippet", ""), body, "\n".join(received_headers)])
+        ips = extract_ips(combined_text)
+
+        emails.append({
+            "message_id": data.get("id", ""),
+            "thread_id": data.get("threadId", ""),
+            "sender": sender,
+            "subject": subject,
+            "snippet": data.get("snippet", ""),
+            "urls": urls,
+            "ips": ips,
+            "body": body,
+            "received_headers": received_headers
+        })
+
+    return emails, raw_messages
+
+
+# ==========================
+# VIRUSTOTAL HELPERS
+# ==========================
+def get_vt_headers():
+    return {"x-apikey": VT_API_KEY}
+
+
+def vt_check_domain(domain):
+    if not VT_API_KEY or not domain or domain == "unknown":
+        return None
+
+    url = f"https://www.virustotal.com/api/v3/domains/{domain}"
+    try:
+        r = requests.get(url, headers=get_vt_headers(), timeout=30)
+        if r.status_code == 200:
+            return r.json()["data"]["attributes"]["last_analysis_stats"]
+    except Exception:
+        pass
+
+    return None
+
+
+def vt_get_url_report(url_value):
+    if not VT_API_KEY:
+        return None
+
+    encoded = base64.urlsafe_b64encode(url_value.encode()).decode().strip("=")
+    vt_url = f"https://www.virustotal.com/api/v3/urls/{encoded}"
+
+    try:
+        r = requests.get(vt_url, headers=get_vt_headers(), timeout=30)
+        if r.status_code == 200:
+            return r.json()["data"]["attributes"]["last_analysis_stats"]
+    except Exception:
+        pass
+
+    return None
+
+
+def vt_submit_url(url_value):
+    if not VT_API_KEY:
+        return None
+
+    submit_url = "https://www.virustotal.com/api/v3/urls"
+
+    try:
+        r = requests.post(
+            submit_url,
+            headers=get_vt_headers(),
+            data={"url": url_value},
+            timeout=30
+        )
+        if r.status_code in [200, 202]:
+            return r.json().get("data", {}).get("id")
+    except Exception:
+        pass
+
+    return None
+
+
+def vt_poll_analysis(analysis_id, max_wait=45, interval=5):
+    if not VT_API_KEY or not analysis_id:
+        return False
+
+    poll_url = f"https://www.virustotal.com/api/v3/analyses/{analysis_id}"
+    start_time = time.time()
+
+    while time.time() - start_time < max_wait:
+        try:
+            r = requests.get(poll_url, headers=get_vt_headers(), timeout=30)
+            if r.status_code == 200:
+                status = r.json().get("data", {}).get("attributes", {}).get("status")
+                if status == "completed":
+                    return True
+        except Exception:
+            pass
+
+        time.sleep(interval)
+
+    return False
+
+
+def vt_check_url_with_wait(url_value, log=None):
+    if not VT_API_KEY:
+        return None
+
+    stats = vt_get_url_report(url_value)
+    if stats:
+        if log:
+            log("VT existing report found for URL")
+        return stats
+
+    if log:
+        log("No existing VT report for URL. Submitting for analysis...")
+
+    analysis_id = vt_submit_url(url_value)
+    if not analysis_id:
+        if log:
+            log("VT submission failed for URL")
+        return None
+
+    if log:
+        log("VT analysis submitted. Waiting for completion...")
+
+    completed = vt_poll_analysis(analysis_id, max_wait=45, interval=5)
+
+    if not completed:
+        if log:
+            log("VT analysis did not complete within wait time")
+        return None
+
+    time.sleep(3)
+    stats = vt_get_url_report(url_value)
+    if stats and log:
+        log("VT report retrieved after analysis")
+    return stats
+
+
+# ==========================
+# ABUSEIPDB HELPERS
+# ==========================
+def get_abuse_headers():
+    return {
+        "Accept": "application/json",
+        "Key": ABUSEIPDB_API_KEY
+    }
+
+
+def abuse_check_ip(ip_value, max_age_days=90):
+    if not ABUSEIPDB_API_KEY or not ip_value:
+        return None
+
+    url = "https://api.abuseipdb.com/api/v2/check"
+    params = {
+        "ipAddress": ip_value,
+        "maxAgeInDays": max_age_days,
+        "verbose": True
+    }
+
+    try:
+        r = requests.get(url, headers=get_abuse_headers(), params=params, timeout=30)
+        if r.status_code == 200:
+            data = r.json().get("data", {})
+            score = data.get("abuseConfidenceScore")
+            location_parts = [data.get("countryName") or "", data.get("countryCode") or ""]
+            location = " / ".join([x for x in location_parts if x]) if any(location_parts) else "N/A"
+            company_value = data.get("domain") or "N/A"
+
+            return {
+                "IP": data.get("ipAddress", ip_value),
+                "AbuseConfidenceScore": score,
+                "ISP": data.get("isp") or "N/A",
+                "Location": location,
+                "Company": company_value,
+                "CountryCode": data.get("countryCode") or "N/A",
+                "CountryName": data.get("countryName") or "N/A",
+                "UsageType": data.get("usageType") or "N/A",
+                "Domain": data.get("domain") or "N/A",
+                "TotalReports": data.get("totalReports", 0),
+                "DistinctUsers": data.get("numDistinctUsers", 0),
+                "LastReportedAt": data.get("lastReportedAt") or "N/A",
+                "Verdict": abuse_verdict(score)
+            }
+    except Exception:
+        pass
+
+    return None
+
+
+# ==========================
+# REPORT ROW BUILDERS
+# ==========================
+def build_report_row_base(row_type, subject, ioc):
+    return {
+        "Type": row_type,
+        "Subject": subject,
+        "IOC": ioc,
+
+        "VT_Malicious": "N/A",
+        "VT_Suspicious": "N/A",
+        "VT_Undetected": "N/A",
+        "VT_Harmless": "N/A",
+        "VT_Timeout": "N/A",
+        "VT_Verdict": "N/A",
+
+        "Abuse_Score": "N/A",
+        "Abuse_ISP": "N/A",
+        "Abuse_Location": "N/A",
+        "Abuse_Company": "N/A",
+        "Abuse_TotalReports": "N/A",
+        "Abuse_LastReportedAt": "N/A",
+        "Abuse_Verdict": "N/A"
+    }
+
+
+# ==========================
+# FILE BROWSER HELPERS
+# ==========================
+FOLDER_MAP = {
+    "Processed email": PROCESSED_FOLDER,
+    "Raw email": RAW_FOLDER,
+    "Email report": REPORT_FOLDER,
+    "URL and domain Cache": CACHE_FOLDER
+}
+
+
+def list_files_in_folder(folder_path):
+    if not os.path.exists(folder_path):
+        return []
+
+    files = []
+    for item in os.listdir(folder_path):
+        full_path = os.path.join(folder_path, item)
+        if os.path.isfile(full_path):
+            files.append(item)
+
+    return sorted(files, reverse=True)
+
+
+def preview_file(file_path):
+    ext = os.path.splitext(file_path)[1].lower()
+
+    try:
+        if ext == ".json":
+            with open(file_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            st.json(data)
+
+        elif ext in [".xlsx", ".xls"]:
+            if ext == ".xlsx":
+                df = pd.read_excel(file_path, engine="openpyxl")
+            else:
+                df = pd.read_excel(file_path, engine="xlrd")
+            st.dataframe(df, use_container_width=True, height=450)
+
+        elif ext == ".csv":
+            df = pd.read_csv(file_path)
+            st.dataframe(df, use_container_width=True, height=450)
+
+        elif ext in [".txt", ".log"]:
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            st.text_area("File Preview", content, height=450)
+
+        else:
+            st.info("Preview not supported for this file type.")
+
+        with open(file_path, "rb") as f:
+            st.download_button(
+                label="⬇ Download File",
+                data=f,
+                file_name=os.path.basename(file_path),
+                mime="application/octet-stream"
+            )
+
+    except Exception as e:
+        st.error(f"Unable to preview file: {e}")
+
+
+# ==========================
+# MAIN SCAN LOGIC
+# ==========================
+def scan_emails_streamlit(date_input, scan_mode, log_callback=None, progress_callback=None):
+    def log(msg):
+        if log_callback:
+            log_callback(msg)
+
+    create_folders()
+    log(f"Starting scan for date: {date_input}")
+    log(f"Selected mode: {scan_mode}")
+
+    run_vt = scan_mode in ["VirusTotal Scan", "Complete Scan"]
+    run_abuse = scan_mode in ["AbuseIPDB Scan", "Complete Scan"]
+
+    service = gmail_authenticate()
+    emails, raw_messages = get_emails(service, build_query(date_input), log=log)
+    log(f"Found {len(emails)} emails")
+
+    raw_json_path = save_json(raw_messages, RAW_FOLDER, f"gmail_raw_{date_input}.json")
+    processed_json_path = save_json(emails, PROCESSED_FOLDER, f"gmail_processed_{date_input}.json")
+
+    log(f"Raw JSON saved: {raw_json_path}")
+    log(f"Processed JSON saved: {processed_json_path}")
+
+    domain_cache = load_cache(DOMAIN_CACHE_FILE) if run_vt else pd.DataFrame()
+    url_cache = load_cache(URL_CACHE_FILE) if run_vt else pd.DataFrame()
+    abuse_cache = load_cache(ABUSE_IP_CACHE_FILE) if run_abuse else pd.DataFrame()
+
+    new_domains = []
+    new_urls = []
+    new_abuse_ips = []
+    report = []
+
+    total_email_count = max(len(emails), 1)
+
+    for idx, email in enumerate(emails, start=1):
+        if progress_callback:
+            progress_callback(idx / total_email_count)
+
+        subject = email["subject"]
+
+        # ------------------ VirusTotal Domain + URL ------------------
+        if run_vt:
+            domain = extract_domain(email["sender"])
+            log(f"Checking domain: {domain}")
+
+            domain_row = build_report_row_base("DOMAIN", subject, domain)
+            stats = None
+
+            cached = (
+                domain_cache[domain_cache["Domain"] == domain]
+                if not domain_cache.empty and "Domain" in domain_cache.columns and domain != "unknown"
+                else pd.DataFrame()
+            )
+
+            if not cached.empty:
+                stats = {
+                    "malicious": cached.iloc[0].get("malicious", 0),
+                    "suspicious": cached.iloc[0].get("suspicious", 0),
+                    "undetected": cached.iloc[0].get("undetected", 0),
+                    "harmless": cached.iloc[0].get("harmless", 0),
+                    "timeout": cached.iloc[0].get("timeout", 0)
+                }
+                log(f"Domain cache hit: {domain}")
+            else:
+                stats = vt_check_domain(domain)
+                if stats:
+                    new_domains.append({
+                        "Domain": domain,
+                        **stats,
+                        "Verdict": vt_verdict(stats)
+                    })
+                    log(f"Domain checked via VT: {domain}")
+                else:
+                    log(f"VT domain lookup failed / no data for: {domain}")
+
+            if domain != "unknown":
+                domain_row.update({
+                    "VT_Malicious": stats.get("malicious", "N/A") if stats else "N/A",
+                    "VT_Suspicious": stats.get("suspicious", "N/A") if stats else "N/A",
+                    "VT_Undetected": stats.get("undetected", "N/A") if stats else "N/A",
+                    "VT_Harmless": stats.get("harmless", "N/A") if stats else "N/A",
+                    "VT_Timeout": stats.get("timeout", "N/A") if stats else "N/A",
+                    "VT_Verdict": vt_verdict(stats)
+                })
+                report.append(domain_row)
+
+            for url in email["urls"]:
+                log(f"Checking URL: {url}")
+                url_row = build_report_row_base("URL", subject, url)
+                stats = None
+
+                cached = (
+                    url_cache[url_cache["URL"] == url]
+                    if not url_cache.empty and "URL" in url_cache.columns
+                    else pd.DataFrame()
+                )
+
+                if not cached.empty:
+                    stats = {
+                        "malicious": cached.iloc[0].get("malicious", 0),
+                        "suspicious": cached.iloc[0].get("suspicious", 0),
+                        "undetected": cached.iloc[0].get("undetected", 0),
+                        "harmless": cached.iloc[0].get("harmless", 0),
+                        "timeout": cached.iloc[0].get("timeout", 0)
+                    }
+                    log("URL cache hit")
+                else:
+                    stats = vt_check_url_with_wait(url, log=log)
+                    if stats:
+                        new_urls.append({
+                            "URL": url,
+                            **stats,
+                            "Verdict": vt_verdict(stats)
+                        })
+                        log("URL checked via VT and saved to cache")
+                    else:
+                        log("VT URL lookup still returned no usable data")
+
+                url_row.update({
+                    "VT_Malicious": stats.get("malicious", "N/A") if stats else "N/A",
+                    "VT_Suspicious": stats.get("suspicious", "N/A") if stats else "N/A",
+                    "VT_Undetected": stats.get("undetected", "N/A") if stats else "N/A",
+                    "VT_Harmless": stats.get("harmless", "N/A") if stats else "N/A",
+                    "VT_Timeout": stats.get("timeout", "N/A") if stats else "N/A",
+                    "VT_Verdict": vt_verdict(stats)
+                })
+                report.append(url_row)
+                time.sleep(2)
+
+        # ------------------ AbuseIPDB IP Scan ------------------
+        if run_abuse:
+            ips_to_scan = email.get("ips", [])
+            if ips_to_scan:
+                log(f"Found {len(ips_to_scan)} public IP(s) in email context")
+
+            for ip_value in ips_to_scan:
+                log(f"Checking IP with AbuseIPDB: {ip_value}")
+                ip_row = build_report_row_base("IP", subject, ip_value)
+                abuse_data = None
+
+                cached = (
+                    abuse_cache[abuse_cache["IP"] == ip_value]
+                    if not abuse_cache.empty and "IP" in abuse_cache.columns
+                    else pd.DataFrame()
+                )
+
+                if not cached.empty:
+                    abuse_data = {
+                        "IP": ip_value,
+                        "AbuseConfidenceScore": cached.iloc[0].get("AbuseConfidenceScore", "N/A"),
+                        "ISP": cached.iloc[0].get("ISP", "N/A"),
+                        "Location": cached.iloc[0].get("Location", "N/A"),
+                        "Company": cached.iloc[0].get("Company", "N/A"),
+                        "TotalReports": cached.iloc[0].get("TotalReports", "N/A"),
+                        "LastReportedAt": cached.iloc[0].get("LastReportedAt", "N/A"),
+                        "Verdict": cached.iloc[0].get("Verdict", "Unknown")
+                    }
+                    log(f"AbuseIPDB cache hit: {ip_value}")
+                else:
+                    abuse_data = abuse_check_ip(ip_value)
+                    if abuse_data:
+                        new_abuse_ips.append(abuse_data)
+                        log(f"AbuseIPDB lookup completed for: {ip_value}")
+                    else:
+                        log(f"AbuseIPDB lookup failed / no data for: {ip_value}")
+
+                if abuse_data:
+                    ip_row.update({
+                        "Abuse_Score": abuse_data.get("AbuseConfidenceScore", "N/A"),
+                        "Abuse_ISP": abuse_data.get("ISP", "N/A"),
+                        "Abuse_Location": abuse_data.get("Location", "N/A"),
+                        "Abuse_Company": abuse_data.get("Company", "N/A"),
+                        "Abuse_TotalReports": abuse_data.get("TotalReports", "N/A"),
+                        "Abuse_LastReportedAt": abuse_data.get("LastReportedAt", "N/A"),
+                        "Abuse_Verdict": abuse_data.get("Verdict", "Unknown")
+                    })
+                else:
+                    ip_row["Abuse_Verdict"] = "Unknown"
+
+                report.append(ip_row)
+                time.sleep(1)
+
+    report_df = pd.DataFrame(report)
+
+    if run_vt:
+        save_cache(pd.DataFrame(new_domains), DOMAIN_CACHE_FILE, "Domain")
+        save_cache(pd.DataFrame(new_urls), URL_CACHE_FILE, "URL")
+        log(f"VT domain cache saved: {DOMAIN_CACHE_FILE}")
+        log(f"VT URL cache saved: {URL_CACHE_FILE}")
+
+    if run_abuse:
+        save_cache(pd.DataFrame(new_abuse_ips), ABUSE_IP_CACHE_FILE, "IP")
+        log(f"AbuseIPDB cache saved: {ABUSE_IP_CACHE_FILE}")
+
+    report_file = None
+    if scan_mode == "Complete Scan":
+        report_file = os.path.join(REPORT_FOLDER, f"Email_Report_{date_input}.xlsx")
+        report_df.to_excel(report_file, index=False, engine="openpyxl")
+        log(f"Complete scan report saved: {report_file}")
+    else:
+        log("Individual scan selected: report will be shown in browser only, not saved to Excel")
+
+    log("Scan completed successfully")
+
+    return {
+        "report_df": report_df,
+        "report_file": report_file,
+        "raw_json_path": raw_json_path,
+        "processed_json_path": processed_json_path,
+        "total_emails": len(emails),
+        "scan_mode": scan_mode
+    }
+
+
+# ==========================
+# STREAMLIT UI
+# ==========================
+st.set_page_config(
+    page_title="Gmail + Threat Intel Scanner",
+    page_icon="📧",
+    layout="wide"
+)
+
+apply_custom_theme()
+
+st.markdown(
+    """
+    <br>
+    <div class="app-hero">
+        <h1>📧 Gmail Threat Intel Scanner</h1>
+        <p>
+            Enterprise-style dashboard for Gmail collection, VirusTotal scanning,
+            AbuseIPDB enrichment, cache management, and reporting.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
+# Sidebar
+st.sidebar.markdown("## Scan Settings")
+st.sidebar.caption("Select the scan mode and browse output folders.")
+
+scan_mode = st.sidebar.radio(
+    "Scan Mode",
+    SCAN_MODES,
+    index=2
+)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("## Folder Explorer")
+st.sidebar.caption("Browse generated files and preview them directly in the app.")
+
+selected_folder_name = st.sidebar.selectbox(
+    "Select Folder",
+    list(FOLDER_MAP.keys())
+)
+
+selected_folder_path = FOLDER_MAP[selected_folder_name]
+folder_files = list_files_in_folder(selected_folder_path)
+
+if folder_files:
+    file_options = ["-- Select a file --"] + folder_files
+
+    selected_file_name = st.sidebar.selectbox(
+        "Files",
+        file_options
+    )
+
+    if selected_file_name == "-- Select a file --":
+        selected_file_path = None
+    else:
+        selected_file_path = os.path.join(selected_folder_path, selected_file_name)
+else:
+    selected_file_name = None
+    selected_file_path = None
+    st.sidebar.info("No files found in this folder.")
+
+# API key checks
+if scan_mode in ["VirusTotal Scan", "Complete Scan"] and not VT_API_KEY:
+    st.warning("VirusTotal API key not found in .env file. Please set VT_API_KEY before running this mode.")
+    st.stop()
+
+if scan_mode in ["AbuseIPDB Scan", "Complete Scan"] and not ABUSEIPDB_API_KEY:
+    st.warning("AbuseIPDB API key not found in .env file. Please set ABUSEIPDB_API_KEY before running this mode.")
+    st.stop()
+
+# Session state
+if "logs" not in st.session_state:
+    st.session_state.logs = []
+
+if "report_df" not in st.session_state:
+    st.session_state.report_df = pd.DataFrame()
+
+if "scan_result" not in st.session_state:
+    st.session_state.scan_result = None
+
+
+def add_log(message):
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    st.session_state.logs.append(f"[{timestamp}] {message}")
+    log_placeholder.code("\n".join(st.session_state.logs[-300:]), language="text")
+
+
+# UI layout
+col1, col2 = st.columns([1, 1], vertical_alignment="bottom")
+
+with col1:
+    selected_date = st.date_input(
+        "Select Date",
+        value=date.today(),
+        help="Emails will be fetched for this date only"
+    )
+
+with col2:
+    run_scan = st.button(
+        f"▶ Run {scan_mode}",
+        use_container_width=True
+    )
+
+progress_bar = st.progress(0)
+log_placeholder = st.empty()
+
+st.markdown("### Live Execution Log")
+log_placeholder.code("\n".join(st.session_state.logs[-300:]), language="text")
+
+
+# ==========================
+# FILE BROWSER VIEW
+# ==========================
+if selected_file_path and os.path.exists(selected_file_path):
+    with st.expander(f"📂 File Browser | {selected_folder_name} → {selected_file_name}", expanded=True):
+        preview_file(selected_file_path)
+
+
+if run_scan:
+    try:
+        st.session_state.logs = []
+        progress_bar.progress(0)
+        add_log("Initializing scan...")
+
+        date_input = selected_date.strftime("%Y-%m-%d")
+
+        result = scan_emails_streamlit(
+            date_input=date_input,
+            scan_mode=scan_mode,
+            log_callback=add_log,
+            progress_callback=lambda x: progress_bar.progress(min(max(float(x), 0.0), 1.0))
+        )
+
+        st.session_state.report_df = result["report_df"]
+        st.session_state.scan_result = result
+        progress_bar.progress(1.0)
+        add_log("All tasks finished successfully.")
+
+    except Exception as e:
+        add_log(f"ERROR: {str(e)}")
+        st.error(f"Something went wrong: {e}")
+
+
+# ==========================
+# DISPLAY RESULTS
+# ==========================
+if st.session_state.scan_result:
+    result = st.session_state.scan_result
+    report_df = st.session_state.report_df
+
+    st.markdown("### Scan Summary")
+
+    total_rows = len(report_df)
+    vt_malicious_count = len(report_df[report_df["VT_Verdict"] == "Malicious"]) if not report_df.empty else 0
+    vt_suspicious_count = len(report_df[report_df["VT_Verdict"] == "Suspicious"]) if not report_df.empty else 0
+    abuse_malicious_count = len(report_df[report_df["Abuse_Verdict"] == "Malicious"]) if not report_df.empty else 0
+    abuse_suspicious_count = len(report_df[report_df["Abuse_Verdict"] == "Suspicious"]) if not report_df.empty else 0
+
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    c1.metric("Emails", result["total_emails"])
+    c2.metric("Rows", total_rows)
+    c3.metric("VT Malicious", vt_malicious_count)
+    c4.metric("VT Suspicious", vt_suspicious_count)
+    c5.metric("Abuse Malicious", abuse_malicious_count)
+    c6.metric("Abuse Suspicious", abuse_suspicious_count)
+
+    st.markdown("### Saved Files")
+    st.success(f"Raw Gmail JSON: {result['raw_json_path']}")
+    st.success(f"Processed JSON: {result['processed_json_path']}")
+    st.success(f"VT Domain Cache: {DOMAIN_CACHE_FILE}")
+    st.success(f"VT URL Cache: {URL_CACHE_FILE}")
+    st.success(f"AbuseIPDB Cache: {ABUSE_IP_CACHE_FILE}")
+
+    if result["report_file"]:
+        st.success(f"Excel Report: {result['report_file']}")
+    else:
+        st.info("Excel report was not saved because an individual scan mode was selected.")
+
+    st.markdown("### Report Preview")
+
+    verdict_filter = st.selectbox(
+        "Filter verdict",
+        [
+            "All",
+            "VT Malicious",
+            "VT Suspicious",
+            "VT Clean",
+            "Abuse Malicious",
+            "Abuse Suspicious",
+            "Abuse Clean"
+        ]
+    )
+
+    display_df = report_df.copy()
+
+    if verdict_filter == "VT Malicious":
+        display_df = display_df[display_df["VT_Verdict"] == "Malicious"]
+    elif verdict_filter == "VT Suspicious":
+        display_df = display_df[display_df["VT_Verdict"] == "Suspicious"]
+    elif verdict_filter == "VT Clean":
+        display_df = display_df[display_df["VT_Verdict"] == "Clean"]
+    elif verdict_filter == "Abuse Malicious":
+        display_df = display_df[display_df["Abuse_Verdict"] == "Malicious"]
+    elif verdict_filter == "Abuse Suspicious":
+        display_df = display_df[display_df["Abuse_Verdict"] == "Suspicious"]
+    elif verdict_filter == "Abuse Clean":
+        display_df = display_df[display_df["Abuse_Verdict"] == "Clean"]
+
+    st.dataframe(display_df, use_container_width=True, height=520)
+
+    if result["report_file"] and os.path.exists(result["report_file"]):
+        with open(result["report_file"], "rb") as f:
+            st.download_button(
+                label="⬇ Download Excel Report",
+                data=f,
+                file_name=os.path.basename(result["report_file"]),
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
